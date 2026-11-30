@@ -1030,6 +1030,18 @@ def recent_events(limit: int = 20, asset_code: str | None = None,
         return [_event_dict(r) for r in rows]
 
 
+def events_for_export(days: int, limit: int) -> list[dict[str, Any]]:
+    """Рабочие события для дашборда: найденные за N дней и все предстоящие."""
+    today = utc_cutoff()[:10]
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT rowid AS id, * FROM events WHERE is_test=0 "
+            "AND (detected_at >= ? OR effective_date >= ? OR event_date >= ?) "
+            "ORDER BY detected_at DESC LIMIT ?",
+            (utc_cutoff(days=int(days)), today, today, limit)).fetchall()
+        return [_event_dict(r) for r in rows]
+
+
 def similar_event_exists(asset_code: str, event_type: str, days: int = 14) -> bool:
     """Семантическая дедупликация: событие того же типа по тому же активу уже есть
     в окне N дней — новые статьи о том же (пересказы, обсуждения) не плодят уведомления."""

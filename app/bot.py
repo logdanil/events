@@ -382,6 +382,8 @@ async def delete_event_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.delete_event(event_id)
     await update.effective_message.reply_text(
         f"Событие #{event_id} ({e['asset_code']} — {(e['title'] or '')[:60]}) удалено.")
+    from app import dashboard
+    await dashboard.push()
 
 
 async def delete_test(update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -45,6 +45,9 @@ class Settings:
         "BROWSER_USER_AGENT",
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+    # Отправка событий в дашборд (необязательно): адрес приёма и общий с ним ключ.
+    dashboard_push_url: str = os.getenv("DASHBOARD_PUSH_URL", "").strip()
+    dashboard_push_token: str = field(default=os.getenv("DASHBOARD_PUSH_TOKEN", "").strip(), repr=False)
     llm_batch_size: int = int(os.getenv("LLM_BATCH_SIZE", "20"))
 
 settings = Settings()

@@ -16,7 +16,7 @@ def test_all_credentials_are_secret_fields():
     assert set(SECRET_FIELDS) == {
         "telegram_bot_token", "google_api_key", "tavily_api_key", "gmail_client_secret",
         "gmail_refresh_token", "smtp2go_api_key", "brevo_api_key", "sendgrid_api_key", "smtp_password",
-        "database_url"}
+        "database_url", "dashboard_push_token"}
 
 
 def test_repr_hides_secrets():

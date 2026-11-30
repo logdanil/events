@@ -12,7 +12,7 @@ from pathlib import Path
 from telegram import InputFile, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
-from app import db, emailer, formatters, health, llm, matcher
+from app import dashboard, db, emailer, formatters, health, llm, matcher
 from app.bot import (
     start, show_id, list_assets, add_asset, add_source, remove_asset,
     set_interval, pause, resume, digest, status, setup_commands,
@@ -170,6 +170,7 @@ async def scheduled_scan(context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         health.resolve("pipeline", "scan_crashed")
         await send_events(context.application, events)
+        await dashboard.push()
         await notify_health(context.application.bot, health.check_scan_totals(stats))
     # Отчёт о проверке: события отправляются всегда; сводку без новых событий получают
     # только те, у кого отчёты о проверках включены (личная настройка /reports).
@@ -222,6 +223,7 @@ async def _run_manual_scan(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
         health.resolve("pipeline", "scan_crashed")
         await send_events(context.application, events)
+        await dashboard.push()
         await notify_health(context.application.bot, health.check_scan_totals(stats))
     summary = formatters.format_scan_summary(stats, started_at=started_at,
                                              finished_at=datetime.now(MSK), new_events=events)
@@ -283,6 +285,7 @@ async def process_queue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         events = await monitor.classify(filtered, stats)
         new_events = monitor.save_events(events, stats)
         await send_events(context.application, new_events)
+        await dashboard.push()
         if stats.llm_calls:
             db.record_llm_usage(monitor.llm.name, monitor.llm.model, stats.llm_calls,
                                 stats.tokens_in, stats.tokens_out, stats.cost_usd, 0)
@@ -826,7 +829,13 @@ async def post_init(app: Application) -> None:
     app.job_queue.run_repeating(scheduled_scan, interval=interval * 60, first=interval * 60, name="scheduled_scan")
     app.job_queue.run_daily(send_daily_summary, time=dt_time(19, 0, tzinfo=MSK), name="daily_summary")
     app.job_queue.run_repeating(watchdog, interval=15 * 60, first=15 * 60, name="watchdog")
+    app.job_queue.run_once(push_dashboard, when=30, name="push_dashboard")
     log.info("Bot initialized with %s minute interval; daily summary at 19:00 MSK", interval)
+
+
+async def push_dashboard(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """После запуска: дашборд получает события, не дожидаясь первой проверки."""
+    await dashboard.push()
 
 
 async def post_shutdown(app: Application) -> None:
