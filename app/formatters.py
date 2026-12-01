@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from app import credit
+
 MSK = ZoneInfo("Europe/Moscow")
 TELEGRAM_LIMIT = 3900
 
@@ -51,7 +53,10 @@ EVENT_TYPE_RU = {
     "network_outage": "Остановка сети",
     "halving": "Халвинг",
     "token_burn": "Сжигание токенов",
+    **credit.TYPE_RU,
 }
+
+CREDIT_MARK = "💳 Кредитный риск"
 
 SEVERITY_LABEL = {
     "CRITICAL": "🔴 Критическая",
@@ -105,6 +110,8 @@ def classify_severity(event_type: str | None, provided: str | None = None) -> st
     if provided and str(provided).strip().upper() in SEVERITY_LABEL:
         return str(provided).strip().upper()
     t = (event_type or "").lower()
+    if t in credit.SEVERITY:
+        return credit.SEVERITY[t]
     for severity, keywords in _SEVERITY_RULES:
         if any(k in t for k in keywords):
             return severity
@@ -247,6 +254,10 @@ def format_event_full(e: dict, asset: dict | None = None) -> str:
     parts: list[str] = [f"🚨 <b>{esc(event_type_ru(e.get('event_type')).upper())}</b>"]
 
     header: list[str] = []
+    if credit.is_credit(e.get("event_type")):
+        header.append(f"<b>{CREDIT_MARK}</b>")
+    if e.get("rating_agency"):
+        header.append(f"<b>Рейтинговое агентство:</b> {esc(e['rating_agency'])}")
     asset_name = (asset or {}).get("name") or e.get("asset_code")
     if asset_name:
         header.append(f"<b>Базовый актив:</b> {esc(asset_name)}")
@@ -307,6 +318,8 @@ def format_event_short(e: dict, asset: dict | None = None, include_event_command
     """Краткое уведомление: помещается в одно сообщение."""
     severity = classify_severity(e.get("event_type"), e.get("severity"))
     lines = [f"🚨 <b>{esc(event_type_ru(e.get('event_type')))}</b>"]
+    if credit.is_credit(e.get("event_type")):
+        lines.append(CREDIT_MARK + (f" · {esc(e['rating_agency'])}" if e.get("rating_agency") else ""))
     code = (asset or {}).get("code") or e.get("asset_code", "")
     name = (asset or {}).get("name")
     lines.append(f"<code>{esc(code)}</code>" + (f" · {esc(name)}" if name else ""))
@@ -480,6 +493,79 @@ def format_daily_summary(data: dict, narrative: str | None = None) -> str:
         f"• без признаков события: {counts.get('keyword_filtered', 0)}",
         f"• не сопоставлено с активами: {counts.get('unmatched', 0) + counts.get('irrelevant_global', 0)}",
         f"• стоимость LLM за день: ${data.get('cost_today', {}).get('cost_usd', 0):.4f}",
+    ]
+    return "\n".join(lines)
+
+
+def _credit_item(e: dict) -> str:
+    severity = classify_severity(e.get("event_type"), e.get("severity"))
+    head = f"{SEVERITY_EMOJI[severity]} <b>{esc(e.get('asset_code', ''))}</b> — {esc(event_type_ru(e.get('event_type')))}"
+    if e.get("rating_agency"):
+        head += f" · {esc(e['rating_agency'])}"
+    item = [head]
+    summary = _shorten(e.get("summary_ru") or e.get("title") or "", 220)
+    if summary:
+        item.append(esc(summary))
+    tail = []
+    if e.get("detected_at"):
+        tail.append(f"обнаружено {esc(format_datetime_msk(e['detected_at']))}")
+    if e.get("source_url"):
+        tail.append(f"<a href=\"{esc(e['source_url'])}\">{esc(e.get('source_name') or 'источник')}</a>")
+    if e.get("id"):
+        tail.append(f"/event {e['id']}")
+    if tail:
+        item.append(" · ".join(tail))
+    return "\n".join(item)
+
+
+def format_credit_digest(day_events: list[dict], month_events: list[dict],
+                         issuers: int, narrative: str | None = None) -> str:
+    """Ежедневная сводка кредитного риска: рейтинговые действия и кредитные события
+    за 24 часа, эмитенты с кредитными сигналами за 30 дней, охват и ограничения."""
+    now = datetime.now(MSK)
+    lines = [f"💳 <b>Кредитный риск: сводка дня</b> — {now.day} {MONTHS_RU[now.month - 1]} {now.year}",
+             "Период: последние 24 часа", ""]
+    if narrative:
+        lines += [esc(narrative.strip()), ""]
+    ratings = [e for e in day_events if credit.is_rating(e.get("event_type"))]
+    events = [e for e in day_events if not credit.is_rating(e.get("event_type"))]
+    if not day_events:
+        lines += ["За 24 часа рейтинговых действий и кредитных событий не обнаружено.", ""]
+    if ratings:
+        lines.append(f"<b>Рейтинговые действия S&amp;P, Moody's, Fitch</b> — {len(ratings)}")
+        lines += [_credit_item(e) + "\n" for e in ratings]
+    if events:
+        lines.append(f"<b>Кредитные события</b> — {len(events)}")
+        lines += [_credit_item(e) + "\n" for e in events]
+
+    by_asset: dict[str, list[dict]] = {}
+    for e in month_events:
+        by_asset.setdefault(e.get("asset_code", ""), []).append(e)
+    if by_asset:
+        lines.append(f"<b>Эмитенты с кредитными сигналами за 30 дней</b> — {len(by_asset)}")
+        # Сначала эмитенты с самыми серьёзными сигналами, затем — с большим их числом.
+        order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+
+        def worst(items: list[dict]) -> int:
+            return min(order[classify_severity(e.get("event_type"), e.get("severity"))] for e in items)
+        for code, items in sorted(by_asset.items(), key=lambda kv: (worst(kv[1]), -len(kv[1]), kv[0])):
+            parts = []
+            for e in items[:4]:
+                label = event_type_ru(e.get("event_type"))
+                label = label[:1].lower() + label[1:]
+                if e.get("rating_agency"):
+                    label += f" ({e['rating_agency']})"
+                date = format_date_ru(str(e.get("detected_at") or "")[:10])
+                parts.append(f"{label}, {date}" if date else label)
+            more = f" и ещё {len(items) - 4}" if len(items) > 4 else ""
+            severity = ["CRITICAL", "HIGH", "MEDIUM", "LOW"][worst(items)]
+            lines.append(f"{SEVERITY_EMOJI[severity]} {esc(code)}: {esc('; '.join(parts))}{more}")
+        lines.append("")
+    lines += [
+        f"<b>Охват:</b> {issuers} эмитентов акций и депозитарных расписок. Источники: публикации агентств "
+        "в новостном индексе, раскрытия SEC, сообщения эмитентов и бирж, новости.",
+        "<i>Охват ограничен открытыми источниками: отсутствие события в сводке не означает, "
+        "что его не было или рейтинг не менялся.</i>",
     ]
     return "\n".join(lines)
 

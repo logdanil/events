@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app import db, health, html_monitor, matcher, memory, rss_monitor
+from app import credit, db, health, html_monitor, matcher, memory, rss_monitor
 from app.config import settings
 from app.formatters import classify_severity
 from app.llm import EVENT_TYPES, LLMUsage, classify_publications, get_provider
@@ -35,6 +35,21 @@ STALE_DAYS = 10
 # Окно семантической дедупликации: события одного типа по одному активу
 # в пределах окна считаются одним событием (пересказы не рассылаются повторно).
 EVENT_DEDUP_DAYS = 14
+
+
+def dedup_rule(event: dict) -> tuple[int, str | None]:
+    """Окно повторов и агентство для события: у кредитного риска окно короче
+    (credit.DEDUP_DAYS), а рейтинговые действия разных агентств — разные события."""
+    if credit.is_credit(event.get("event_type")):
+        agency = event.get("rating_agency") if credit.is_rating(event.get("event_type")) else None
+        return credit.DEDUP_DAYS, agency
+    return EVENT_DEDUP_DAYS, None
+
+
+def is_semantic_duplicate(event: dict) -> bool:
+    days, agency = dedup_rule(event)
+    return db.similar_event_exists(event["asset_code"], event["event_type"], days=days,
+                                   rating_agency=agency)
 
 
 @dataclass
@@ -132,6 +147,7 @@ def _normalize_event(asset_code: str, raw: dict) -> dict:
         "source_name": primary.get("name") or raw.get("source_name"),
         "key_parameters_json": json.dumps(raw.get("key_parameters") or [], ensure_ascii=False),
         "additional_sources_json": json.dumps(sources[1:], ensure_ascii=False),
+        "rating_agency": credit.normalize_agency(raw.get("rating_agency")),
     }
     event["fingerprint"] = _fingerprint(asset_code, event)
     return event
@@ -240,7 +256,9 @@ class Monitor:
         if not filtered:
             return []
         # Имя актива-кандидата передаётся модели: публикация не о нём — не событие.
-        asset_names = {a["code"]: a["name"] for a in db.list_assets()}
+        all_assets = db.list_assets()
+        asset_names = {a["code"]: a["name"] for a in all_assets}
+        asset_types = {a["code"]: a.get("instrument_type") for a in all_assets}
         items = [{"index": i, "title": p["title"], "published_at": p.get("published_at"),
                   "source": p.get("source"), "url": p["url"], "text": p.get("text", ""),
                   "asset": "; ".join(f"{c} — {asset_names.get(c, c)}" for c in p.get("asset_codes", []))}
@@ -287,6 +305,11 @@ class Monitor:
                 if accepted and not target:
                     accepted, reason = False, "модель не отнесла публикацию ни к одному кандидату"
                 if accepted:
+                    reason = credit.rejection_reason(
+                        c.get("event_type"), asset_types.get(target),
+                        credit.normalize_agency(c.get("rating_agency")))
+                    accepted = not reason
+                if accepted:
                     llm_result, status = c.get("event_type", "event"), "event_created"
                     # Одна публикация — одно событие, только для актива, о котором она.
                     # Копирование на всех кандидатов давало «присосавшиеся» события.
@@ -315,11 +338,13 @@ class Monitor:
                     stats.duplicates += 1
                 continue
             # Другая статья о том же событии (тип+актив в окне) — дубликат, не уведомляем.
-            if db.similar_event_exists(e["asset_code"], e["event_type"], days=EVENT_DEDUP_DAYS):
+            if is_semantic_duplicate(e):
                 if stats:
                     stats.duplicates += 1
-                log.info("Семантический дубликат: %s/%s уже есть за последние %d дн. — «%.60s»",
-                         e["asset_code"], e["event_type"], EVENT_DEDUP_DAYS, e.get("title", ""))
+                log.info("Семантический дубликат: %s/%s%s уже есть за последние %d дн. — «%.60s»",
+                         e["asset_code"], e["event_type"],
+                         f" ({e['rating_agency']})" if e.get("rating_agency") else "",
+                         dedup_rule(e)[0], e.get("title", ""))
                 continue
             row_id = db.save_event(e)
             if row_id:

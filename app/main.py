@@ -12,7 +12,7 @@ from pathlib import Path
 from telegram import InputFile, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
-from app import dashboard, db, emailer, formatters, health, llm, matcher
+from app import credit, dashboard, db, emailer, formatters, health, llm, matcher
 from app.bot import (
     start, show_id, list_assets, add_asset, add_source, remove_asset,
     set_interval, pause, resume, digest, status, setup_commands,
@@ -489,6 +489,99 @@ async def send_daily_summary(context: ContextTypes.DEFAULT_TYPE) -> None:
     await notify_health(context.application.bot)
 
 
+CREDIT_DIGEST_KEY = "credit_digest"
+CREDIT_DIGEST_TIME = dt_time(19, 5, tzinfo=MSK)
+
+_CREDIT_PROMPT = """Составь краткий обзор кредитного риска за сутки для команды мониторинга эмитентов.
+Пиши по-русски, деловым языком, 3–6 коротких строк обычного текста (без markdown и HTML).
+Опирайся только на перечисленные события: какие эмитенты получили негативные сигналы
+(понижение рейтинга, негативный прогноз или пересмотр, дефолт, реструктуризация, нарушение
+условий долга, банкротство), какие — позитивные, и есть ли у эмитента повторные сигналы за 30 дней.
+Не выдумывай факты, рейтинги и даты, не оценивай вероятность дефолта и не давай инвестиционных
+рекомендаций. Данные (JSON):
+"""
+
+
+def _credit_payload(e: dict) -> dict:
+    return {"эмитент": e.get("asset_code"), "тип": formatters.event_type_ru(e.get("event_type")),
+            "агентство": e.get("rating_agency"), "суть": (e.get("summary_ru") or e.get("title") or "")[:300],
+            "параметры": formatters._key_parameters(e)[:6], "обнаружено": e.get("detected_at")}
+
+
+async def build_credit_digest() -> tuple[str, int]:
+    """Сводка кредитного риска (текст, число событий за сутки). Обзор пишет Gemini только
+    при наличии событий; при сбое модели сводка уходит без него."""
+    day = db.credit_events_since(24, credit.CREDIT_TYPES)
+    month = db.credit_events_since(24 * 30, credit.CREDIT_TYPES)
+    narrative = None
+    if day:
+        try:
+            payload = {"за_сутки": [_credit_payload(e) for e in day[:40]],
+                       "за_30_дней": [_credit_payload(e) for e in month[:80]]}
+            narrative, usage = await monitor.llm.generate(
+                _CREDIT_PROMPT + json.dumps(payload, ensure_ascii=False))
+            db.record_llm_usage(monitor.llm.name, monitor.llm.model, usage.calls,
+                                usage.input_tokens, usage.output_tokens, usage.cost_usd, 0)
+            health.check_llm_health(True)
+        except Exception as exc:
+            log.exception("Обзор кредитного риска от Gemini не удался, отправляю только события")
+            a = health.check_llm_health(False, f"{type(exc).__name__}: {exc}")
+            if a: health.pending_alerts.append(a)
+    issuers = db.count_assets_by_type(credit.CREDIT_INSTRUMENT_TYPES)
+    return formatters.format_credit_digest(day, month, issuers, narrative), len(day)
+
+
+async def send_credit_digest(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Ежедневная сводка кредитного риска в 19:05 МСК: тем же получателям и по тем же
+    каналам, что события (Telegram администратору и подписчикам, почта)."""
+    from app.bot import notification_recipients
+    if db.get_setting(CREDIT_DIGEST_KEY, "1") != "1":
+        return
+    text, count = await build_credit_digest()
+    for chat_id in notification_recipients():
+        try:
+            await send_html_message(context.application.bot, chat_id, text, silent=not count)
+        except Exception:
+            log.warning("Не удалось отправить сводку кредитного риска получателю %s", chat_id)
+    if emailer.is_configured() and db.list_email_recipients():
+        now = datetime.now(MSK)
+        ok = await emailer.send_email(
+            f"💳 Кредитный риск: сводка дня — {now.day:02d}.{now.month:02d}.{now.year}", text)
+        a = health.check_delivery("email", "credit_digest",
+                                  None if ok else RuntimeError("отправка не удалась, см. логи"))
+        if a and a.get("severity"):
+            health.pending_alerts.append(a)
+        elif a:
+            health.pending_resolved.append(a)
+    await notify_health(context.application.bot)
+
+
+async def credit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/credit — сводка кредитного риска сейчас; /credit on|off — ежедневная рассылка (админ)."""
+    from app.bot import authorized, guard, viewer_guard
+    arg = (context.args[0].lower() if context.args else "")
+    if arg in ("on", "вкл", "off", "выкл"):
+        if not await guard(update):
+            return
+        enabled = arg in ("on", "вкл")
+        db.set_setting(CREDIT_DIGEST_KEY, "1" if enabled else "0")
+        await update.effective_message.reply_text(
+            "✅ Ежедневная сводка кредитного риска в 19:05 МСК включена (для всех получателей)."
+            if enabled else "🔕 Ежедневная сводка кредитного риска выключена. Включить: /credit on")
+        return
+    if not await viewer_guard(update):
+        return
+    progress = await update.effective_message.reply_text("Готовлю сводку кредитного риска…")
+    text, _ = await build_credit_digest()
+    try:
+        await progress.delete()
+    except Exception:
+        pass
+    await reply_html(update.effective_message, text)
+    if authorized(update) and db.get_setting(CREDIT_DIGEST_KEY, "1") != "1":
+        await update.effective_message.reply_text("Ежедневная рассылка сводки выключена. Включить: /credit on")
+
+
 async def startup_selfcheck(app: Application) -> None:
     """После рестарта: сообщить администратору о состоянии базы и открытых проблемах.
     Пустая база при заданном DB_PATH — признак того, что данные не персистентны."""
@@ -770,6 +863,11 @@ async def debug_scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             if not c:
                 continue
             accepted, reason = classification_ok(c)
+            if accepted:
+                from app import credit
+                reason = credit.rejection_reason(c.get("event_type"), asset.get("instrument_type"),
+                                                 credit.normalize_agency(c.get("rating_agency")))
+                accepted = not reason
             if not accepted:
                 c_lines.append(f"   ✗ {reason}")
                 stats.rejected += 1
@@ -781,9 +879,10 @@ async def debug_scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 c_lines.append("   ≈ дубликат")
                 stats.duplicates += 1
                 continue
-            from app.monitor import EVENT_DEDUP_DAYS
-            if db.similar_event_exists(event["asset_code"], event["event_type"], days=EVENT_DEDUP_DAYS):
-                c_lines.append(f"   ≈ семантический дубликат ({event['event_type']} по активу за {EVENT_DEDUP_DAYS} дн. уже есть)")
+            from app.monitor import dedup_rule, is_semantic_duplicate
+            if is_semantic_duplicate(event):
+                c_lines.append(f"   ≈ семантический дубликат ({event['event_type']} по активу "
+                               f"за {dedup_rule(event)[0]} дн. уже есть)")
                 stats.duplicates += 1
                 continue
             row_id = db.save_event(event)
@@ -828,9 +927,11 @@ async def post_init(app: Application) -> None:
     interval = int(db.get_setting("interval_minutes", str(settings.scan_interval_minutes)))
     app.job_queue.run_repeating(scheduled_scan, interval=interval * 60, first=interval * 60, name="scheduled_scan")
     app.job_queue.run_daily(send_daily_summary, time=dt_time(19, 0, tzinfo=MSK), name="daily_summary")
+    app.job_queue.run_daily(send_credit_digest, time=CREDIT_DIGEST_TIME, name="credit_digest")
     app.job_queue.run_repeating(watchdog, interval=15 * 60, first=15 * 60, name="watchdog")
     app.job_queue.run_once(push_dashboard, when=30, name="push_dashboard")
-    log.info("Bot initialized with %s minute interval; daily summary at 19:00 MSK", interval)
+    log.info("Bot initialized with %s minute interval; daily summary at 19:00 MSK, "
+             "credit digest at 19:05 MSK", interval)
 
 
 async def push_dashboard(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -944,6 +1045,7 @@ def main() -> None:
     app.add_handler(CommandHandler("reports", reports_cmd))
     app.add_handler(CommandHandler("testbroadcast", test_broadcast))
     app.add_handler(CommandHandler("summary", summary_cmd))
+    app.add_handler(CommandHandler("credit", credit_cmd))
     app.add_handler(CommandHandler("health", health_cmd))
     app.add_handler(CommandHandler("rehab", rehab_cmd))
     app.add_handler(CommandHandler("exportusers", export_recipients))

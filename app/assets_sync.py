@@ -235,6 +235,10 @@ _AUTO_FEED_MARK = "+when:3d&"
 _SEC_BY_CIK = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}"
                "&type=&dateb=&owner=include&count=40&output=atom")
 _CORP_TERMS = "(split OR dividend OR delisting OR merger OR acquisition OR listing OR spin-off OR tender OR ADR)"
+# Эмитентам акций и расписок — ещё и термины кредитного риска (рейтинги, дефолт, банкротство).
+_CREDIT_CORP_TERMS = ("(split OR dividend OR delisting OR merger OR acquisition OR listing OR spin-off "
+                      "OR tender OR ADR OR \"credit rating\" OR Moody's OR Fitch OR \"S&P Global Ratings\" "
+                      "OR bankruptcy OR \"Chapter 11\" OR default OR \"debt restructuring\")")
 
 
 _COMMODITY_TERMS = ('(margin OR "position limit" OR contract OR specification '
@@ -268,7 +272,8 @@ def _news_query(asset: dict) -> str:
             parts.append(f'"{alias}"')
     elif ticker and len(ticker) >= 3:
         parts.append(ticker)
-    return quote_plus(" OR ".join(parts) + " " + _CORP_TERMS)
+    terms = _CREDIT_CORP_TERMS if asset.get("instrument_type") in ("SHARE", "ADR") else _CORP_TERMS
+    return quote_plus(" OR ".join(parts) + " " + terms)
 
 
 def ensure_backup_sources() -> dict:

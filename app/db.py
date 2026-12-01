@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from app import credit
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -206,6 +207,8 @@ _EVENT_COLUMNS = {
     "key_parameters_json": "TEXT",
     "additional_sources_json": "TEXT",
     "is_test": "INTEGER NOT NULL DEFAULT 0",
+    # Агентство рейтингового действия (S&P / Moody's / Fitch): повторы ищутся по нему.
+    "rating_agency": "TEXT",
 }
 _SCAN_RUN_COLUMNS = {"errors": "INTEGER", "stats_json": "TEXT"}
 _SOURCE_COLUMNS = {"fail_streak": "INTEGER NOT NULL DEFAULT 0"}
@@ -299,6 +302,18 @@ _DEFAULT_GLOBAL_SOURCES = [
      "url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=25&company=&dateb=&owner=include&count=100&output=atom"},
     {"name": "Nasdaq Trader — новости листинга", "type": "EXCHANGE", "priority": 1, "parser": "rss", "refresh_interval": 30,
      "url": "https://www.nasdaqtrader.com/rss.aspx?feed=currentheadlines"},
+    # Рейтинговые действия трёх агентств через индекс Google News: сайты агентств не отдают
+    # ленты, а поиск Fitch закрыт в robots.txt. Публикации сопоставляются со всеми
+    # эмитентами по имени (тип NEWS); чужие эмитенты отсеиваются как irrelevant_global.
+    {"name": "Fitch Ratings — " + credit.AGENCY_FEED_MARK, "type": "NEWS",
+     "priority": 1, "parser": "rss", "refresh_interval": 180,
+     "url": "https://news.google.com/rss/search?q=site:fitchratings.com+when:3d&hl=en-US&gl=US&ceid=US:en"},
+    {"name": "S&P Global Ratings — " + credit.AGENCY_FEED_MARK, "type": "NEWS",
+     "priority": 1, "parser": "rss", "refresh_interval": 180,
+     "url": "https://news.google.com/rss/search?q=site:spglobal.com/ratings+when:3d&hl=en-US&gl=US&ceid=US:en"},
+    {"name": "Moody's Ratings — " + credit.AGENCY_FEED_MARK, "type": "NEWS",
+     "priority": 1, "parser": "rss", "refresh_interval": 180,
+     "url": "https://news.google.com/rss/search?q=site:ratings.moodys.com+when:3d&hl=en-US&gl=US&ceid=US:en"},
 ]
 
 # Проверенные источники, привязанные к конкретным активам (подписки).
@@ -977,8 +992,8 @@ def save_event(event: dict[str, Any]) -> int | None:
             INSERT INTO events(fingerprint,asset_code,event_type,event_date,title,summary_ru,impact_ru,
               source_url,source_name,confidence,raw_json,severity,underlying_ticker,publication_date,
               effective_date,status,action_required,recommended_action,key_parameters_json,additional_sources_json,
-              is_test)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+              is_test,rating_agency)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(fingerprint) DO NOTHING RETURNING rowid AS id
             """, (event["fingerprint"], event["asset_code"], event["event_type"], event.get("event_date"),
                   event["title"], event.get("summary_ru", ""), event.get("impact_ru"), event.get("source_url", ""),
@@ -987,7 +1002,8 @@ def save_event(event: dict[str, Any]) -> int | None:
                   event.get("effective_date"), event.get("status"),
                   None if action_required is None else int(bool(action_required)),
                   event.get("recommended_action"), event.get("key_parameters_json"),
-                  event.get("additional_sources_json"), int(bool(event.get("is_test", 0)))))
+                  event.get("additional_sources_json"), int(bool(event.get("is_test", 0))),
+                  event.get("rating_agency")))
         except sqlite3.IntegrityError:
             # Дубликат гасится OR IGNORE, поэтому сюда попадают только нарушения других ограничений.
             log.exception("IntegrityError при записи события %s", event.get("fingerprint", "")[:16])
@@ -1042,14 +1058,19 @@ def events_for_export(days: int, limit: int) -> list[dict[str, Any]]:
         return [_event_dict(r) for r in rows]
 
 
-def similar_event_exists(asset_code: str, event_type: str, days: int = 14) -> bool:
+def similar_event_exists(asset_code: str, event_type: str, days: int = 14,
+                         rating_agency: str | None = None) -> bool:
     """Семантическая дедупликация: событие того же типа по тому же активу уже есть
-    в окне N дней — новые статьи о том же (пересказы, обсуждения) не плодят уведомления."""
+    в окне N дней — новые статьи о том же (пересказы, обсуждения) не плодят уведомления.
+    С rating_agency повтором считается только действие того же агентства."""
+    sql = ("SELECT 1 FROM events WHERE asset_code=? AND event_type=? AND is_test=0 "
+           "AND detected_at >= ?")
+    params: list = [asset_code.upper(), event_type, utc_cutoff(days=int(days))]
+    if rating_agency:
+        sql += " AND rating_agency=?"
+        params.append(rating_agency)
     with connect() as conn:
-        return conn.execute(
-            "SELECT 1 FROM events WHERE asset_code=? AND event_type=? AND is_test=0 "
-            "AND detected_at >= ? LIMIT 1",
-            (asset_code.upper(), event_type, utc_cutoff(days=int(days)))).fetchone() is not None
+        return conn.execute(sql + " LIMIT 1", params).fetchone() is not None
 
 
 def last_event_for_asset(asset_code: str) -> dict[str, Any] | None:
@@ -1079,6 +1100,26 @@ def events_since_hours(hours: int = 24) -> list[dict[str, Any]]:
             "SELECT rowid AS id, * FROM events WHERE is_test=0 AND detected_at >= ? "
             "ORDER BY detected_at DESC", (utc_cutoff(hours=int(hours)),)).fetchall()
         return [_event_dict(r) for r in rows]
+
+
+def credit_events_since(hours: int, event_types: Iterable[str]) -> list[dict[str, Any]]:
+    """Рабочие события кредитного риска за последние N часов, новые сверху."""
+    types = list(event_types)
+    marks = ",".join("?" * len(types))
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT rowid AS id, * FROM events WHERE is_test=0 AND event_type IN ({marks}) "
+            "AND detected_at >= ? ORDER BY detected_at DESC",
+            (*types, utc_cutoff(hours=int(hours)))).fetchall()
+        return [_event_dict(r) for r in rows]
+
+
+def count_assets_by_type(instrument_types: Iterable[str]) -> int:
+    types = list(instrument_types)
+    marks = ",".join("?" * len(types))
+    with connect() as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM assets WHERE enabled=1 AND instrument_type IN ({marks})",
+                            types).fetchone()[0]
 
 
 def last_ok_run() -> dict[str, Any] | None:

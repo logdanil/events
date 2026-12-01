@@ -26,7 +26,7 @@ from email import encoders
 
 import httpx
 
-from app import db, formatters
+from app import credit, db, formatters
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -248,5 +248,7 @@ async def send_email(subject: str, telegram_html: str,
 
 def event_subject(event: dict) -> str:
     severity = formatters.classify_severity(event.get("event_type"), event.get("severity"))
-    return (f"{formatters.SEVERITY_EMOJI[severity]} {event.get('asset_code', '')} — "
-            f"{formatters.event_type_ru(event.get('event_type'))}")
+    prefix = "[Кредитный риск] " if credit.is_credit(event.get("event_type")) else ""
+    agency = f" · {event['rating_agency']}" if event.get("rating_agency") else ""
+    return (f"{formatters.SEVERITY_EMOJI[severity]} {prefix}{event.get('asset_code', '')} — "
+            f"{formatters.event_type_ru(event.get('event_type'))}{agency}")

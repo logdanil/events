@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app import credit
 from app.config import settings
 from app.fetcher import plain_text
 from app.retry import with_retries
@@ -29,7 +30,8 @@ EVENT_TYPES = [
     "index_rebalance", "contract_specification_change", "margin_change", "bankruptcy",
     "tender_offer", "rights_issue", "share_issuance", "capital_return",
     "listing", "conversion", "name_change",
-    "network_upgrade", "network_outage", "halving", "token_burn", "other",
+    "network_upgrade", "network_outage", "halving", "token_burn",
+    *credit.NEW_CREDIT_TYPES, "other",
 ]
 
 # Цены USD за 1M токенов (input, output). Обновляются здесь при смене тарифов.
@@ -74,6 +76,7 @@ PROMPT_HEADER = """Классифицируй публикации о корпо
  "impact": "возможное влияние на цену/количество бумаг/параметры контракта, 1-2 предложения или null",
  "event_date": "YYYY-MM-DD"|null, "publication_date": "YYYY-MM-DD"|null, "effective_date": "YYYY-MM-DD"|null,
  "status": "confirmed|reported|preliminary|rumor", "action_required": true|false,
+ "rating_agency": "S&P|Moody's|Fitch|null",
  "key_parameters": [{"label": "...", "value": "..."}]}
 
 asset_code — ровно один КОД из поля "asset": актив, о котором публикация. Новость о компании
@@ -96,6 +99,25 @@ is_event=true ТОЛЬКО для первичного сообщения о с�
 лота, шага цены, месяцев поставки или метода расчёта (contract_specification_change), делистинг
 контракта, приостановка торгов, изменение методологии ценового эталона (methodology_change).
 Движение цены, запасы, прогнозы спроса и предложения — НЕ событие.
+Кредитный риск эмитента (только акции и депозитарные расписки; не фонды, индексы, товары, криптоактивы):
+- рейтинговое действие S&P Global Ratings, Moody's Ratings или Fitch Ratings по самому эмитенту
+  или его долговым обязательствам: понижение, в том числе до уровня дефолта (credit_rating_downgrade),
+  повышение (credit_rating_upgrade), изменение прогноза без изменения рейтинга (credit_outlook_change),
+  постановка на пересмотр или снятие с него — CreditWatch, Rating Watch, review (credit_watch),
+  присвоение впервые (credit_rating_assigned), отзыв (credit_rating_withdrawn).
+  rating_agency — агентство из списка, иначе null. В key_parameters укажи, если есть в тексте:
+  «Агентство», «Объект рейтинга» (эмитент или выпуск), «Рейтинг: было», «Рейтинг: стало»,
+  «Прогноз: было», «Прогноз: стало», «Пересмотр» (направление).
+  Подтверждение рейтинга без изменения рейтинга, прогноза или статуса пересмотра — НЕ событие.
+  Рекомендации аналитиков по акциям (upgrade/downgrade, «покупать», целевая цена), ESG-оценки,
+  рейтинги других агентств, суверенные рейтинги стран, рейтинги самих агентств как компаний — НЕ события.
+- банкротство и несостоятельность: заявление, начало процедуры, Chapter 11/7/15, внешнее управление (bankruptcy);
+  дефолт: пропуск купона, погашения или иного платежа по долгу, в том числе после льготного периода (payment_default);
+  реструктуризация или вынужденный обмен долга из-за финансовых трудностей, мораторий,
+  соглашение с кредиторами (debt_restructuring); обычное рефинансирование и новый выпуск долга — НЕ событие;
+  нарушение ковенант, требование или событие досрочного погашения (covenant_breach);
+  официальное предупреждение компании или аудитора о сомнениях в непрерывности деятельности (going_concern_warning).
+  Сокращения персонала и реорганизация бизнеса без изменения долга — НЕ debt_restructuring.
 is_event=false обязательно, если:
 - публикация НЕ о самом активе из поля "asset" (не о его эмитенте, фонде или контракте) —
   событие у другой компании не относится к этому активу, даже если оно значимое;

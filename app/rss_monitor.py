@@ -50,6 +50,7 @@ SEC_8K_ITEMS = {
     "1.01": "Entry into a Material Definitive Agreement",
     "1.03": "Bankruptcy or Receivership",
     "2.01": "Completion of Acquisition or Disposition of Assets",
+    "2.04": "Triggering Events That Accelerate or Increase a Direct Financial Obligation",
     "3.01": "Notice of Delisting or Failure to Satisfy a Continued Listing Rule",
     "3.02": "Unregistered Sales of Equity Securities",
     "3.03": "Material Modification to Rights of Security Holders",

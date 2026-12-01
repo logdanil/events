@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 
-from app import db
+from app import credit, db
 from app.fetcher import plain_text
 from app.versions import MATCHER_VERSION  # noqa: F401  (реэкспорт для остальных модулей)
 
@@ -62,6 +62,21 @@ CORPORATE_KEYWORDS = [
     "自己株式", "自社株", "公開買付", "株式分割", "株式併合", "配当", "合併", "株式交換",
     "株式移転", "会社分割", "上場廃止", "上場", "買収", "商号変更", "第三者割当", "消却",
     "売買停止", "株主総会", "減資", "売出し",
+    # Кредитный риск: рейтинговые действия трёх агентств и кредитные события эмитента.
+    # Без голых upgrade/downgrade: так пишут о рекомендациях аналитиков по акциям.
+    "credit rating", "credit ratings", "rating action", "rating outlook", "creditwatch",
+    "credit watch", "rating watch", "review for downgrade", "review for upgrade",
+    "issuer default rating", "corporate family rating", "outlook revised",
+    "s&p global ratings", "moody's", "moody’s", "fitch",
+    "chapter 11", "chapter 7", "chapter 15", "insolvency", "insolvent", "receivership",
+    "default", "missed payment", "coupon payment", "interest payment", "skipped coupon",
+    "grace period", "debt restructuring", "restructure its debt", "restructuring support agreement",
+    "distressed exchange", "debt exchange", "exchange offer", "forbearance", "standstill agreement",
+    "moratorium", "creditor", "covenant", "going concern", "substantial doubt",
+    "acceleration", "event of default",
+    "дефолт", "реструктуризац", "несостоятельн", "ковенант", "мораторий", "кредитор",
+    "кредитный рейтинг", "кредитного рейтинга", "кредитные рейтинги", "кредитных рейтингов",
+    "прогноз по рейтингу",
     # Корейские раскрытия DART/KRX (Samsung): тот же набор событий. Рутинные отчёты
     # о владении бумагами руководством ни одного из этих слов не содержат.
     "자기주식", "자사주", "공개매수", "주식분할", "액면분할", "주식병합", "배당", "합병",
@@ -489,6 +504,12 @@ def match_one(pub: dict, profile: AssetProfile) -> MatchResult:
     if not owned and score < MEDIUM and strong and _searched_for_asset(pub, profile.code):
         score = MEDIUM
         matched_by.append("asset_news_feed")
+    # Лента рейтинговых действий агентства: публикация — о названном в ней эмитенте
+    # («Fitch Downgrades Intel Corp.»), бренда достаточно для medium у акций и расписок.
+    if not owned and score < MEDIUM and strong and profile.instrument_type in credit.CREDIT_INSTRUMENT_TYPES \
+            and credit.AGENCY_FEED_MARK in (pub.get("source") or ""):
+        score = MEDIUM
+        matched_by.append("rating_agency_feed")
 
     for negative in profile.negatives:
         if _phrase_in(negative, text) and score < W_FULL_NAME and not owned:
