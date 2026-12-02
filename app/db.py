@@ -14,6 +14,12 @@ from app.config import settings
 
 log = logging.getLogger(__name__)
 
+# События с этим префиксом кода (российские эмитенты, app/ru_issuers.py) — только
+# для календаря дашборда: бот, дневной отчёт и почта их не показывают.
+CALENDAR_ONLY_PREFIX = "RU:"
+_NOT_CALENDAR_ONLY = "asset_code NOT LIKE ?"
+_CALENDAR_LIKE = CALENDAR_ONLY_PREFIX + "%"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets (
   code TEXT PRIMARY KEY,
@@ -163,6 +169,10 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ru_seen (
+  url_hash TEXT PRIMARY KEY,
+  seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS scan_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1026,7 +1036,8 @@ def _event_dict(row) -> dict[str, Any]:
 def unsent_events(limit: int = 50) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT rowid AS id, * FROM events WHERE sent_at IS NULL AND is_test=0 "
-                            "ORDER BY detected_at LIMIT ?", (limit,)).fetchall()
+                            f"AND {_NOT_CALENDAR_ONLY} ORDER BY detected_at LIMIT ?",
+                            (_CALENDAR_LIKE, limit)).fetchall()
         return [_event_dict(r) for r in rows]
 
 
@@ -1034,8 +1045,8 @@ def recent_events(limit: int = 20, asset_code: str | None = None,
                   test_only: bool = False) -> list[dict[str, Any]]:
     """Рабочие события (is_test=0); test_only=True — только тестовые.
     Фильтр по активу выполняется в SQL, до форматирования."""
-    where = ["is_test=1" if test_only else "is_test=0"]
-    params: list = []
+    where = ["is_test=1" if test_only else "is_test=0", _NOT_CALENDAR_ONLY]
+    params: list = [_CALENDAR_LIKE]
     if asset_code:
         where.append("asset_code=?")
         params.append(asset_code.upper())
@@ -1098,7 +1109,8 @@ def events_since_hours(hours: int = 24) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             "SELECT rowid AS id, * FROM events WHERE is_test=0 AND detected_at >= ? "
-            "ORDER BY detected_at DESC", (utc_cutoff(hours=int(hours)),)).fetchall()
+            f"AND {_NOT_CALENDAR_ONLY} ORDER BY detected_at DESC",
+            (utc_cutoff(hours=int(hours)), _CALENDAR_LIKE)).fetchall()
         return [_event_dict(r) for r in rows]
 
 
@@ -1109,8 +1121,8 @@ def credit_events_since(hours: int, event_types: Iterable[str]) -> list[dict[str
     with connect() as conn:
         rows = conn.execute(
             f"SELECT rowid AS id, * FROM events WHERE is_test=0 AND event_type IN ({marks}) "
-            "AND detected_at >= ? ORDER BY detected_at DESC",
-            (*types, utc_cutoff(hours=int(hours)))).fetchall()
+            f"AND detected_at >= ? AND {_NOT_CALENDAR_ONLY} ORDER BY detected_at DESC",
+            (*types, utc_cutoff(hours=int(hours)), _CALENDAR_LIKE)).fetchall()
         return [_event_dict(r) for r in rows]
 
 

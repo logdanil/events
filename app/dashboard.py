@@ -14,7 +14,7 @@ import logging
 
 import httpx
 
-from app import db, formatters, health
+from app import db, formatters, health, ru_issuers
 from app.config import settings
 from app.retry import with_retries
 
@@ -50,11 +50,19 @@ def event_payload(e: dict, names: dict[str, str]) -> dict:
         "detected_at": e["detected_at"],
         "source_url": e["source_url"], "source_name": e["source_name"],
         "key_parameters": _key_parameters(e["key_parameters_json"]),
+        **_market(e["asset_code"]),
     }
 
 
+def _market(asset_code: str) -> dict:
+    """Российский эмитент: дашборд находит фьючерсы по тикерам его акций."""
+    if not asset_code.startswith(db.CALENDAR_ONLY_PREFIX):
+        return {}
+    return {"market": "RU", "tickers": ru_issuers.tickers_for(asset_code)}
+
+
 def build_snapshot() -> dict:
-    names = {a["code"]: a["name"] for a in db.list_assets()}
+    names = {a["code"]: a["name"] for a in db.list_assets()} | ru_issuers.NAMES
     run = db.last_ok_run()
     return {
         "last_scan": (run["finished_at"] or run["started_at"]) if run else None,

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app import credit, db, health, html_monitor, matcher, memory, rss_monitor
+from app import credit, db, health, html_monitor, matcher, memory, rss_monitor, ru_issuers
 from app.config import settings
 from app.formatters import classify_severity
 from app.llm import EVENT_TYPES, LLMUsage, classify_publications, get_provider
@@ -395,6 +395,9 @@ class Monitor:
                 await progress(3, 4, f"LLM ({len(filtered)} публикаций)")
             events = await self.classify(filtered, stats)
             new_events = self.save_events(events, stats)
+            # Российские эмитенты: только для календаря дашборда, в рассылку не попадают
+            # и в статистику проверки не входят (своя строка в логе).
+            await ru_issuers.scan(self.http, self.llm)
             if progress:
                 await progress(4, 4, "готово")
         except Exception as exc:
