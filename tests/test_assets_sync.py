@@ -411,3 +411,16 @@ def test_sec_company_feed_falls_back_to_atom(monkeypatch):
     assert requested[0] == "https://data.sec.gov/submissions/CIK0001046179.json"
     assert requested[1] == source["url"]
     assert pubs[0]["form_type"] == "8-K" and pubs[0]["sec_cik"] == "1046179"
+
+
+def test_news_query_strips_russian_prefix_and_share_class_suffix():
+    from urllib.parse import unquote_plus
+    from app import assets_sync as sync_mod
+    asml = {"code": "ASML", "name": "Депозитарные расписки на акции ASML Holding",
+            "instrument_type": "ADR", "underlying_ticker": "ASML"}
+    xiaomi = {"code": "XIA", "name": "Xiaomi Corporation – W", "instrument_type": "SHARE"}
+    adr = {"code": "BABA", "name": "Американские депозитарные расписки на акции Alibaba Group",
+           "instrument_type": "ADR"}
+    assert unquote_plus(sync_mod._news_query(asml)).startswith('"ASML Holding" OR ASML ')
+    assert unquote_plus(sync_mod._news_query(xiaomi)).startswith('"Xiaomi Corporation" ')
+    assert unquote_plus(sync_mod._news_query(adr)).startswith('"Alibaba Group" ')

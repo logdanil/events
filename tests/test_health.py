@@ -547,3 +547,32 @@ def test_blocked_www_newsroom_does_not_silence_ir_feed():
     assert not health._known_blocked(
         "https://investors.snowflake.com/rss/PressRelease.aspx?LanguageId=1")
     assert not health._known_blocked("https://investor.ciena.com/rss/PressRelease.aspx")
+
+
+def test_intel_newsroom_and_coindesk_replaced(tmp_db):
+    """Intel убрал ленту ньюсрума (отключена за 404), CoinDesk закрыл RSS проверкой
+    Vercel (429). Синхронизация с md уже подключила замены — реабилитация переносит
+    подписки, выключает старые ленты и закрывает обе проблемы в /health."""
+    intel_old = "https://newsroom.intel.com/feed/"
+    coindesk_old = "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    db.upsert_asset("INTC", "Акции Intel Corporation", "SHARE")
+    db.add_source("INTC", intel_old)
+    db.add_source("INTC", health.URL_FIXES[intel_old])
+    for code in ("BTC", "ETH"):
+        db.upsert_asset(code, f"Индекс МосБиржи {code}", "CRYPTO")
+        db.add_source(code, coindesk_old)
+        db.add_source(code, health.URL_FIXES[coindesk_old])
+    ids = {s["url"]: s["id"] for s in db.list_source_defs()}
+    with db.connect() as conn:
+        conn.execute("UPDATE source_defs SET enabled=0 WHERE id=?", (ids[intel_old],))
+    health.report("source", f"disabled:{ids[intel_old]}", "отключён: 404", severity="info")
+    health.report("source", f"source:{ids[coindesk_old]}", "недоступен 30 проверок (429)")
+
+    health.rehabilitate_sources()
+
+    rows = {s["url"]: s for s in db.list_source_defs(enabled_only=False)}
+    assert rows[intel_old]["enabled"] == 0 and rows[coindesk_old]["enabled"] == 0
+    assert rows["https://decrypt.co/feed"]["enabled"] == 1
+    assert rows["https://www.intc.com/news-events/press-releases/rss"]["enabled"] == 1
+    assert health.open_incidents() == []
+    assert health.rehabilitate_sources() == [], "повторный запуск ничего не трогает"

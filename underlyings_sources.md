@@ -397,7 +397,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -415,7 +415,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -434,7 +434,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -453,7 +453,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -471,7 +471,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -489,7 +489,7 @@
   - https://www.okx.com/help/category/announcements
   - https://blog.bitfinex.com/feed/
   - https://www.gemini.com/blog
-  - https://www.coindesk.com/arc/outboundfeeds/rss/
+  - https://decrypt.co/feed
   - https://cointelegraph.com/rss
   - https://www.moex.com/ru/derivatives/
   - https://www.moex.com/export/news.aspx?cat=101
@@ -733,7 +733,7 @@
 - **Контракт МосБиржи:** INTCF (торги с 10.11.2026)
 - **Источники мониторинга:**
   - https://www.intc.com/news-events/press-releases
-  - https://newsroom.intel.com/feed/
+  - https://www.intc.com/news-events/press-releases/rss
 
 ## MSTR
 - **Базовый актив:** Акции Strategy Inc (MSTR)

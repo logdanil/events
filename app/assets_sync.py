@@ -251,7 +251,10 @@ def _news_query(asset: dict) -> str:
     (корпоративные термины для LME/CME неуместны и дают пустую выдачу)."""
     from urllib.parse import quote_plus
     name = re.sub(r"\s*\([^)]*\)\s*$", "", asset["name"]).strip()
-    name = re.sub(r"^(Американские депозитарные расписки на акции|Акции)\s+", "", name, flags=re.I)
+    name = re.sub(r"^(?:(?:Американские|Глобальные)\s+)?депозитарные\s+расписки\s+на\s+акции\s+"
+                  r"|^Акции\s+", "", name, flags=re.I)
+    # Биржевой суффикс класса акций (HKEX «Xiaomi Corporation – W») в новостях не пишут.
+    name = re.sub(r"\s+[–—-]\s*[A-Z]{1,2}$", "", name).strip()
     if asset.get("instrument_type") == "CRYPTO" and asset["code"] in CRYPTO_PROFILES:
         return quote_plus(f"{CRYPTO_PROFILES[asset['code']]['query']} {_CRYPTO_TERMS}")
     if asset["code"] in COMMODITY_PROFILES:

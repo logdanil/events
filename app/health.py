@@ -270,6 +270,11 @@ URL_FIXES = {
     # Корень IR-сайта onsemi отдаёт меню продуктов («Gallium Nitride (GaN) FETs»), а не
     # пресс-релизы, и регулярно не отвечает вовремя — переводим на RSS того же сайта.
     "https://investor.onsemi.com/": "https://investor.onsemi.com/rss/news-releases.xml",
+    # Intel убрал ленту ньюсрума (404, затем 403) — пресс-релизы читаем из RSS IR-сайта.
+    "https://newsroom.intel.com/feed/": "https://www.intc.com/news-events/press-releases/rss",
+    # CoinDesk закрыл RSS проверкой Vercel (429 на любой отпечаток, в том числе с домашнего
+    # IP) — криптоактивы читают Decrypt; Cointelegraph у них уже подключён.
+    "https://www.coindesk.com/arc/outboundfeeds/rss/": "https://decrypt.co/feed",
 }
 
 # Страницы, выводимые из мониторинга без замены (SQL LIKE): страницы акций nasdaq.com
