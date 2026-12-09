@@ -47,6 +47,10 @@ MAX_CONCURRENT_SEC = 6
 # Google News банит за частые запросы (503 на все ленты): ходим к нему по двое
 # и с паузой-разбросом, чтобы 70+ лент не били одновременно.
 MAX_CONCURRENT_GOOGLE = 2
+# Одиночные 429 от Google News (1–2 ленты из ~70 за проверку, декабрь 2026) —
+# всплеск частоты, а не бан: одна повторная попытка после паузы их снимает.
+# Повтор под тем же семафором, так что общий темп к Google только падает.
+GOOGLE_429_RETRY_DELAY = (8.0, 15.0)
 # Одновременных разборов страниц/фидов в потоках: каждый разбор держит в памяти
 # исходный текст и дерево; без лимита пул потоков разбирал до 32 страниц разом.
 MAX_CONCURRENT_PARSES = 4
@@ -176,7 +180,16 @@ async def fetch(client: httpx.AsyncClient, source: dict) -> bytes:
     if "news.google.com" in source["url"]:
         async with google_sem:
             await asyncio.sleep(random.uniform(0.5, 2.0))
-            return await _fetch_inner(client, source)
+            try:
+                return await _fetch_inner(client, source)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 429:
+                    raise
+                delay = random.uniform(*GOOGLE_429_RETRY_DELAY)
+                log.info("Источник %s отдал 429 — повтор через %.0f с",
+                         source.get("name"), delay)
+                await asyncio.sleep(delay)
+                return await _fetch_inner(client, source)
     async with sem:
         return await _fetch_inner(client, source)
 

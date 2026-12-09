@@ -220,3 +220,49 @@ def test_impersonated_passes_ru_ca_for_moex(monkeypatch):
     monkeypatch.setattr(requests, "get", get)
     assert fetcher._fetch_impersonated("https://www.moex.com/ru/derivatives/") == b"ok"
     assert get.call_args.kwargs["verify"] == str(fetcher.RU_TRUSTED_ROOT)
+
+
+async def _google_fetch_with_statuses(monkeypatch, statuses):
+    """fetch() ленты Google News, сервер по очереди отвечает кодами statuses."""
+    import asyncio
+    from app import fetcher
+    fetcher._semaphore = fetcher._sec_semaphore = fetcher._google_semaphore = None
+    monkeypatch.setattr(fetcher, "GOOGLE_429_RETRY_DELAY", (0.0, 0.0))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(fetcher.asyncio, "sleep", lambda s: real_sleep(0))
+    calls = {"n": 0}
+
+    async def fake_read(client, source):
+        status = statuses[calls["n"]]
+        calls["n"] += 1
+        if status != 200:
+            raise _http_error(status)
+        return b"feed"
+
+    monkeypatch.setattr(fetcher, "_read_limited", fake_read)
+    source = {"id": 1, "name": "gn", "type": "NEWS",
+              "url": "https://news.google.com/rss/search?q=x"}
+    return fetcher.fetch(None, source), calls
+
+
+@pytest.mark.asyncio
+async def test_google_429_retried_once(monkeypatch):
+    coro, calls = await _google_fetch_with_statuses(monkeypatch, [429, 200])
+    assert await coro == b"feed"
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_google_429_gives_up_after_one_retry(monkeypatch):
+    coro, calls = await _google_fetch_with_statuses(monkeypatch, [429, 429, 200])
+    with pytest.raises(httpx.HTTPStatusError):
+        await coro
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_google_503_not_retried(monkeypatch):
+    coro, calls = await _google_fetch_with_statuses(monkeypatch, [503, 200])
+    with pytest.raises(httpx.HTTPStatusError):
+        await coro
+    assert calls["n"] == 1
