@@ -237,9 +237,11 @@
 - **Базовый актив:** Депозитарные расписки на акции ASML Holding
 - **ISIN:** `USN070592100`
 - **Тикер:** ASML
+- **CIK:** `937966`
 - **Биржа первичного листинга:** NYSE
 - **Источники мониторинга:**
-  - https://www.asml.com/en/news/press-releases
+  - https://news.google.com/rss/search?q=site:investor.asml.com+when:7d&hl=en-US&gl=US&ceid=US:en
+  <!-- С октября 2026 www.asml.com/en/news/press-releases отдаёт 404: пресс-релизы переехали на investor.asml.com, который закрыт антиботом (403). Читаем его через индекс Google News, плюс 6-K в SEC EDGAR по CIK. -->
 
 ## KOREA
 - **Базовый актив:** iShares MSCI South Korea ETF

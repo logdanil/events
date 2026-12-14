@@ -89,6 +89,10 @@ def pool(url: str) -> ConnectionPool:
                 url, min_size=1, max_size=8, timeout=30, open=False,
                 kwargs={"row_factory": row_factory, "connect_timeout": 15},
                 configure=configure_connection,
+                # Проверка перед выдачей: после перезапуска Postgres (обслуживание
+                # Railway, 12.12.2026) пул отдавал мёртвое соединение и команда
+                # падала с AdminShutdown. Битое соединение пул заменит новым.
+                check=ConnectionPool.check_connection,
             )
             _pool.open(wait=True)
             _pool_url = url

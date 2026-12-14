@@ -949,6 +949,12 @@ from telegram.error import Conflict as _TgConflict, NetworkError as _TgNetworkEr
 
 TRANSIENT_TELEGRAM_ERRORS = (_TgNetworkError, _TgTimedOut, _TgRetryAfter)
 
+try:
+    from psycopg import OperationalError as _PgOperationalError
+except ImportError:  # SQLite-режим без psycopg
+    class _PgOperationalError(Exception):
+        pass
+
 # Окно перекрытия экземпляров при деплое: новый контейнер уже запущен, старый ещё
 # опрашивает getUpdates и ловит Conflict. Это штатно и длится секунды — Conflict в
 # первые минуты после старта не инцидент. Дольше — реально два экземпляра, сообщаем.
@@ -965,6 +971,18 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(err, TRANSIENT_TELEGRAM_ERRORS):
         log.warning("Сетевой сбой Telegram (повтор автоматический): %s: %s",
                     type(err).__name__, str(err)[:200])
+        return
+    # Обрыв соединения с Postgres (AdminShutdown при перезапуске базы, сетевой сбой):
+    # пул проверяет соединения и следующий запрос получит живое — это не инцидент.
+    if isinstance(err, _PgOperationalError):
+        log.warning("Соединение с базой оборвалось (временный сбой): %s: %s",
+                    type(err).__name__, str(err)[:200])
+        try:
+            if isinstance(update, Update) and update.effective_message:
+                await update.effective_message.reply_text(
+                    "База данных была недоступна несколько секунд — повторите команду.")
+        except Exception:
+            pass
         return
     # Conflict сразу после старта — перекрытие экземпляров при деплое, не инцидент;
     # иначе прежняя запись воскресала при каждом деплое и висела в /health вечно.

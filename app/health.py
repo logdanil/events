@@ -236,6 +236,10 @@ URL_FIXES = {
         _LME_CIRCULARS_FEED,
     "https://www.lme.com/Metals/Non-ferrous/LME-Nickel/Contract-specifications":
         _LME_CIRCULARS_FEED,
+    # ASML перенесла пресс-релизы с www.asml.com (404 с октября 2026) на
+    # investor.asml.com, закрытый антиботом (403) — читаем его через Google News.
+    "https://www.asml.com/en/news/press-releases":
+        "https://news.google.com/rss/search?q=site:investor.asml.com+when:7d&hl=en-US&gl=US&ceid=US:en",
     # TRON DAO удалил раздел новостей с сайта (404), официальный Medium заброшен —
     # события фонда и сети читаем через ленту Google News.
     "https://trondao.org/news/":
@@ -407,9 +411,11 @@ def rehabilitate_sources() -> list[str]:
         cur = conn.execute(
             "UPDATE health_incidents SET resolved_at=? WHERE component='bot' AND resolved_at IS NULL "
             "AND (key LIKE 'handler:NetworkError%' OR key LIKE 'handler:TimedOut%' "
-            "OR key LIKE 'handler:RetryAfter%' OR key LIKE 'handler:Conflict%')", (_now(),))
+            "OR key LIKE 'handler:RetryAfter%' OR key LIKE 'handler:Conflict%' "
+            "OR key LIKE 'handler:AdminShutdown%' OR key LIKE 'handler:OperationalError%')",
+            (_now(),))
         if cur.rowcount:
-            messages.append("закрыты записи о временных сетевых сбоях Telegram")
+            messages.append("закрыты записи о временных сетевых сбоях Telegram и базы данных")
     return messages
 
 

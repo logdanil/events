@@ -576,3 +576,44 @@ def test_intel_newsroom_and_coindesk_replaced(tmp_db):
     assert rows["https://www.intc.com/news-events/press-releases/rss"]["enabled"] == 1
     assert health.open_incidents() == []
     assert health.rehabilitate_sources() == [], "повторный запуск ничего не трогает"
+
+
+def test_asml_press_releases_replaced_by_google_news(tmp_db):
+    """www.asml.com/en/news/press-releases отдаёт 404 с октября 2026 — источник
+    переводится на индекс Google по investor.asml.com, инцидент закрывается."""
+    db.upsert_asset("ASML", "Депозитарные расписки на акции ASML Holding", "SHARE")
+    db.add_source("ASML", "https://www.asml.com/en/news/press-releases")
+    src = next(s for s in db.list_source_defs() if "asml.com/en/news" in s["url"])
+    health.report("source", f"source:{src['id']}", "недоступен 5 проверок подряд (404)")
+    messages = health.rehabilitate_sources()
+    assert any("заменён на рабочий" in m for m in messages)
+    rows = db.list_source_defs(enabled_only=False)
+    fixed = next(s for s in rows if "site:investor.asml.com" in s["url"])
+    assert fixed["enabled"] == 1
+    assert all(i["key"] != f"source:{src['id']}" for i in health.open_incidents())
+
+
+@pytest.mark.asyncio
+async def test_postgres_disconnect_not_reported(tmp_db):
+    """AdminShutdown (перезапуск Postgres) — временный обрыв: пользователю просьба
+    повторить, в /health ничего не появляется."""
+    from psycopg.errors import AdminShutdown
+    from unittest.mock import MagicMock, AsyncMock
+    from telegram import Update
+    from app import main as app_main
+    context = MagicMock()
+    context.error = AdminShutdown("terminating connection due to administrator command")
+    context.application.bot = AsyncMock()
+    update = MagicMock(spec=Update)
+    update.effective_message.reply_text = AsyncMock()
+    await app_main.on_error(update, context)
+    assert health.open_incidents() == []
+    assert "повторите" in update.effective_message.reply_text.call_args[0][0]
+
+
+def test_postgres_disconnect_incident_closed_on_restart(tmp_db):
+    health.report("bot", "handler:AdminShutdown",
+                  "Ошибка в обработчике Telegram: AdminShutdown: terminating connection")
+    messages = health.rehabilitate_sources()
+    assert any("базы данных" in m for m in messages)
+    assert health.open_incidents() == []
