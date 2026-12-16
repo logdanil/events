@@ -384,6 +384,25 @@
 - **Источники мониторинга:**
   - https://www.ice.com/products/30
 
+<!-- Зерновые фьючерсы МосБиржи (с 19.11.2026): расчётные, цена исполнения — расчётная цена ближайшего фьючерса CBOT (центы за бушель).
+     Уведомления CME (маржа, ценовые лимиты, спецификации, Special Executive Reports) сайт отдаёт только браузеру — читаем их через индекс Google News по cmegroup.com/notices; одна лента на оба актива. -->
+
+## SOYBEAN
+- **Базовый актив:** CBOT Soybean Futures
+- **Биржа первичного листинга:** CME Group (CBOT)
+- **Алиасы:** Soybean, Soybeans, CBOT Soybeans
+- **Источники мониторинга:**
+  - https://www.cmegroup.com/markets/agriculture/oilseeds/soybean.contractSpecs.html
+  - https://news.google.com/rss/search?q=site:cmegroup.com/notices+(soybean+OR+soybeans+OR+corn+OR+grain+OR+oilseed)+when:7d&hl=en-US&gl=US&ceid=US:en
+
+## CORN
+- **Базовый актив:** CBOT Corn Futures
+- **Биржа первичного листинга:** CME Group (CBOT)
+- **Алиасы:** Corn, CBOT Corn
+- **Источники мониторинга:**
+  - https://www.cmegroup.com/markets/agriculture/grains/corn/specs
+  - https://news.google.com/rss/search?q=site:cmegroup.com/notices+(soybean+OR+soybeans+OR+corn+OR+grain+OR+oilseed)+when:7d&hl=en-US&gl=US&ceid=US:en
+
 <!-- Фьючерсы на индексы МосБиржи иностранных цифровых валют (криптомонеты). -->
 
 ## BTC

@@ -11,7 +11,7 @@ MD = ROOT / "underlyings_sources.md"
 def test_parse_real_file():
     assets = assets_sync.parse_underlyings_md(MD)
     codes = [a["code"] for a in assets]
-    assert len(assets) == 105  # 50 + 6 криптоиндексов + 21 акция США + 27 акций США (фьючерсы с 10–17.11.2026) + Anthropic
+    assert len(assets) == 107  # 50 + 2 зерновых (SOYBEAN, CORN) + 6 криптоиндексов + 21 акция США + 27 акций США (фьючерсы с 10–17.11.2026) + Anthropic
     assert "SPYF" in codes and "IBIT" in codes and "TSM" in codes and "BR, BRM" in codes
     spyf = next(a for a in assets if a["code"] == "SPYF")
     assert spyf["isin"] == "US78462F1030"
@@ -424,3 +424,26 @@ def test_news_query_strips_russian_prefix_and_share_class_suffix():
     assert unquote_plus(sync_mod._news_query(asml)).startswith('"ASML Holding" OR ASML ')
     assert unquote_plus(sync_mod._news_query(xiaomi)).startswith('"Xiaomi Corporation" ')
     assert unquote_plus(sync_mod._news_query(adr)).startswith('"Alibaba Group" ')
+
+
+def test_grain_futures_sync_and_match(tmp_db):
+    """SOYBEAN и CORN (зерновые МосБиржи на фьючерсы CBOT): профиль товара,
+    общая лента уведомлений CME на оба актива, сопоставление уведомления CME."""
+    from app import matcher
+    assets_sync.sync_from_md(MD)
+    assets_sync.ensure_backup_sources()
+    soy, corn = db.get_asset("SOYBEAN"), db.get_asset("CORN")
+    assert soy["instrument_type"] == "ASSET" and soy["issuer_name"] == "Soybean"
+    assert corn["issuer_name"] == "Corn"
+    notices = [s for s in db.list_source_defs() if "site:cmegroup.com/notices" in s["url"]]
+    assert len(notices) == 1, "одна лента уведомлений CME на оба актива"
+    for a in (soy, corn):
+        urls = {s["url"] for s in a["sources"]}
+        assert notices[0]["url"] in urls
+        assert any("cmegroup.com/markets/agriculture" in u for u in urls)
+        assert any("news.google.com" in u and "CBOT" in u for u in urls), "резервная лента Google News"
+    profiles = matcher.build_profiles(db.list_assets(enabled_only=True))
+    pub = {"title": "Resetting of Price Limits for Corn and Soybean Futures - CME Group", "text": ""}
+    assert set(matcher.match_assets(pub, profiles)) >= {"SOYBEAN", "CORN"}
+    pub = {"title": "Soybeans margin increase effective December 18 - CME Group", "text": ""}
+    assert "SOYBEAN" in matcher.match_assets(pub, profiles)

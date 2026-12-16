@@ -144,7 +144,8 @@ _TICKERISH_RE = re.compile(r"^[a-z0-9][a-z0-9. \-]{1,11}$")
 
 # Заведомо неоднозначные тикеры: без контекста не сопоставляются вовсе.
 AMBIGUOUS_TICKERS = {"spy", "em", "br", "ng", "plt", "pld", "gold", "silv", "dax", "sol",
-                     "sugr", "ttf", "china", "india", "brazil", "cocoa", "coffee", "orange"}
+                     "sugr", "ttf", "china", "india", "brazil", "cocoa", "coffee", "orange",
+                     "soybean", "corn"}
 
 # Общие слова провайдеров/юр. форм: сами по себе дают не более WEIGHT_PROVIDER.
 GENERIC_WORDS = {"global", "market", "index", "fund", "trust", "group", "holdings",

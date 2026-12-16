@@ -112,6 +112,12 @@ COMMODITY_PROFILES = {
             "query": '"TTF" gas (ICE OR Endex OR futures)'},
     "ORANGE": {"issuer": "Orange Juice", "aliases": ["FCOJ", "FCOJ-A", "frozen concentrated orange juice"],
                "query": '("orange juice" OR FCOJ) futures'},
+    # Зерновые МосБиржи — расчётные по фьючерсам CBOT. «Soybean» и «Soybeans» —
+    # разные токены для matcher, поэтому множественное число — отдельным алиасом.
+    "SOYBEAN": {"issuer": "Soybean", "aliases": ["Soybeans", "CBOT Soybeans", "Соя"],
+                "query": '(CBOT OR "CME Group") (soybean OR soybeans) futures'},
+    "CORN": {"issuer": "Corn", "aliases": ["CBOT Corn", "Corn Futures", "Кукуруза"],
+             "query": '(CBOT OR "CME Group") corn futures'},
 }
 _COMMODITY_TERMS = ('(margin OR margins OR "position limit" OR "price limit" OR specification '
                     'OR amendment OR circular OR notice OR delivery OR settlement OR "trading hours" '
