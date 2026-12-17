@@ -96,6 +96,22 @@ ASSET_TYPE_KEYWORDS = {
     "ASSET": ["warehouse"],
 }
 
+# Биржевая площадка (CME Group и т. п.) — псевдоактив для изменений, касающихся
+# сразу всех её контрактов: политика рыночных данных, расчётные цены и их публикация,
+# сборы, регламент и правила. В таких публикациях не назван ни один товар, поэтому
+# площадка сопоставляется только по своей ленте (см. _match_venue), а не по тексту.
+VENUE_TYPE = "VENUE"
+VENUE_KEYWORDS = [
+    "market data", "data policy", "access policy", "data fee", "licensing", "delayed data",
+    "real-time data", "end of day", "settlement price", "daily settlement", "settlement time",
+    "settlement procedure", "daily bulletin", "fixing price", "marker price",
+    "exchange fee", "transaction fee", "clearing fee", "fee schedule", "fee amendment",
+    "holiday", "trading schedule", "globex", "rule change", "rule amendment",
+    "special executive report", "circuit breaker", "dynamic price fluctuation",
+    "margin methodology", "decommission", "migration", "cutover",
+]
+ASSET_TYPE_KEYWORDS[VENUE_TYPE] = VENUE_KEYWORDS
+
 
 def _keyword_pattern(keyword: str) -> str:
     stem = re.escape(keyword)
@@ -401,8 +417,26 @@ def _match_sec(pub: dict, profile: AssetProfile) -> MatchResult | None:
     return None
 
 
+def _match_venue(pub: dict, profile: AssetProfile) -> MatchResult:
+    """Биржевая площадка: только публикации её собственных лент (подписка) с признаком
+    события — общим или биржевым в заголовке. По тексту площадка не сопоставляется:
+    «CME Group» стоит в каждом заголовке cmegroup.com и в новостях о самой компании
+    (отчётность, дивиденды CME Group Inc.) — это не изменения условий торгов."""
+    if not _source_owned(pub, profile.code):
+        return MatchResult(profile.code, 0.0, "none", [], [], [],
+                           f"{profile.code}: площадка — только по своим лентам")
+    title = plain_text(pub.get("title")).lower()
+    if not (has_corporate_keywords(pub) or _ASSET_TYPE_RES[VENUE_TYPE].search(title)):
+        return MatchResult(profile.code, 0.0, "none", [], [], [],
+                           f"{profile.code}: лента площадки, признаков изменения нет")
+    return MatchResult(profile.code, MEDIUM, "medium", ["venue_feed"], [], [],
+                       f"{profile.code}: score {MEDIUM:.2f} — лента площадки")
+
+
 def match_one(pub: dict, profile: AssetProfile) -> MatchResult:
     """Скоринг публикации против одного актива."""
+    if profile.instrument_type == VENUE_TYPE:
+        return _match_venue(pub, profile)
     if pub.get("sec_cik") or pub.get("sec_filer"):
         result = _match_sec(pub, profile)
         return result or MatchResult(profile.code, 0.0, "none", [], [], [],
@@ -530,10 +564,15 @@ def match_publication(pub: dict, profiles: list[AssetProfile]) -> list[MatchResu
 
     Взаимоисключение: если публикация по имени принадлежит компании (акция/ADR),
     фонды и индексы, не названные в тексте сами, её не получают — новость об Alibaba
-    не относится к Tracker Fund, даже если пришла со страницы биржи."""
+    не относится к Tracker Fund, даже если пришла со страницы биржи.
+    Так же и площадка: уведомление CME, где назван наш контракт (WTI, Gold), — о нём,
+    а площадке остаются только общебиржевые изменения."""
     types = {p.code: p.instrument_type for p in profiles}
     results = [match_one(pub, p) for p in profiles]
     results = [r for r in results if r.score > 0]
+    if any(types.get(r.asset_code) != VENUE_TYPE and set(r.matched_by) & NAMED_SIGNALS
+           for r in results):
+        results = [r for r in results if types.get(r.asset_code) != VENUE_TYPE]
     company_named = any(types.get(r.asset_code) not in FUND_TYPES
                         and set(r.matched_by) & NAMED_SIGNALS for r in results)
     if company_named:

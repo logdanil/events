@@ -1070,16 +1070,21 @@ def events_for_export(days: int, limit: int) -> list[dict[str, Any]]:
 
 
 def similar_event_exists(asset_code: str, event_type: str, days: int = 14,
-                         rating_agency: str | None = None) -> bool:
+                         rating_agency: str | None = None,
+                         effective_date: str | None = None) -> bool:
     """Семантическая дедупликация: событие того же типа по тому же активу уже есть
     в окне N дней — новые статьи о том же (пересказы, обсуждения) не плодят уведомления.
-    С rating_agency повтором считается только действие того же агентства."""
+    С rating_agency повтором считается только действие того же агентства;
+    с effective_date — только событие с той же датой вступления в силу ("" — без даты)."""
     sql = ("SELECT 1 FROM events WHERE asset_code=? AND event_type=? AND is_test=0 "
            "AND detected_at >= ?")
     params: list = [asset_code.upper(), event_type, utc_cutoff(days=int(days))]
     if rating_agency:
         sql += " AND rating_agency=?"
         params.append(rating_agency)
+    if effective_date is not None:
+        sql += " AND COALESCE(effective_date,'')=?"
+        params.append(effective_date)
     with connect() as conn:
         return conn.execute(sql + " LIMIT 1", params).fetchone() is not None
 

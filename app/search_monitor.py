@@ -90,6 +90,8 @@ class SearchMonitor:
         """По одному компактному запросу на актив, конкурентно (не более 5 одновременно)."""
         semaphore = asyncio.Semaphore(5)
         self.quota_error = None
+        # Площадка (CME) — не эмитент: поиск по её имени даёт новости о компании CME Group.
+        assets = [a for a in assets if a.get("instrument_type") != "VENUE"]
 
         async def guarded(asset):
             async with semaphore:

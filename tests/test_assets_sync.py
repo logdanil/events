@@ -447,3 +447,147 @@ def test_grain_futures_sync_and_match(tmp_db):
     assert set(matcher.match_assets(pub, profiles)) >= {"SOYBEAN", "CORN"}
     pub = {"title": "Soybeans margin increase effective December 18 - CME Group", "text": ""}
     assert "SOYBEAN" in matcher.match_assets(pub, profiles)
+
+
+# --- Биржевые площадки (VENUE): общебиржевые изменения CME ----------------------
+
+CME_ARTICLE_TITLE = "Update to Our Market Data Online Access Policy - CME Group"
+
+
+def _cme_setup():
+    """Методология (реальный файл) + площадка CME; профили matcher и лента статей CME."""
+    from app import matcher
+    assets_sync.sync_from_md(ROOT / "underlyings_sources.md")
+    assets_sync.ensure_backup_sources()   # тот же порядок, что при старте (main.post_init)
+    assets_sync.ensure_venues()
+    cme = db.get_asset("CME")
+    articles = next(s for s in cme["sources"] if "cmegroup.com/articles" in s["url"])
+    profiles = matcher.build_profiles(db.list_assets(enabled_only=True))
+    return cme, articles, profiles
+
+
+def _venue_pub(source, title, text="", **extra):
+    return {"url": f"https://news.google.com/rss/articles/{abs(hash(title))}", "title": title,
+            "text": text, "source": source["name"], "source_id": source["id"],
+            "source_type": source["kind"], "subscribers": db.source_subscribers(source["id"]),
+            **extra}
+
+
+def test_ensure_venues_creates_cme_with_feeds_and_dependents(tmp_db):
+    cme, articles, _ = _cme_setup()
+    assert cme["instrument_type"] == "VENUE"
+    urls = [s["url"] for s in cme["sources"]]
+    # Только серверы Google: cmegroup.com закрыт Akamai для дата-центров.
+    assert len(urls) == 4 and all(u.startswith(("https://news.google.com/", "http://feeds.feedburner.com/"))
+                                  for u in urls)
+    assert all(s["kind"] == "EXCHANGE" and s["name"].startswith("CME Group — ") for s in cme["sources"])
+    assert db.source_subscribers(articles["id"]) == ["CME"], "лента — собственная лента площадки"
+    # Зависимые активы: биржа CME или официальный источник на cmegroup.com; не LME/ICE.
+    for code in ("WTI", "NG, NGM", "GOLD", "SILV", "PLT", "PLD", "SOYBEAN", "CORN"):
+        assert code in cme["name"], code
+    for code in ("COPPER", "BR, BRM", "SUGR", "TTF"):
+        assert f" {code}," not in cme["name"] and not cme["name"].endswith(f" {code})"), code
+    # Идемпотентно; отключённая вручную площадка не включается обратно.
+    with db.connect() as conn:
+        conn.execute("UPDATE assets SET enabled=0 WHERE code='CME'")
+    assert assets_sync.ensure_venues() == {"venues_added": [], "sources_added": 0}
+    assert not db.get_asset("CME")["enabled"]
+    # Площадке не нужны резервные Google News/Tavily-ленты по её имени.
+    assets_sync.ensure_backup_sources()
+    assert len(db.get_asset("CME")["sources"]) == 4
+
+
+def test_cme_market_data_policy_article_reaches_llm_as_venue_event(tmp_db):
+    """Регресс: статья CME о рыночных данных (12.12.2026) не называет ни одного товара
+    и не содержала корпоративных терминов — сервис её не видел вовсе."""
+    from app import matcher
+    _, articles, profiles = _cme_setup()
+    pub = _venue_pub(articles, CME_ARTICLE_TITLE, "Update to Our Market Data Online Access Policy CME Group")
+    assert matcher.keyword_gate(pub, profiles)
+    res = matcher.match_publication(pub, profiles)
+    assert [r.asset_code for r in res if r.confidence in ("high", "medium")] == ["CME"]
+    kept = matcher.filter_publications([pub], profiles, lookback_days=3)
+    assert len(kept) == 1 and kept[0]["asset_codes"] == ["CME"]
+
+
+def test_cme_notice_naming_our_contract_goes_to_contract_not_venue(tmp_db):
+    from app import matcher
+    cme, _, profiles = _cme_setup()
+    ser = next(s for s in cme["sources"] if "SerAdvisories" in s["url"])
+    pub = _venue_pub(ser, "Eligibility of Trading at Marker (TAM) Based on Additional Marker "
+                          "Prices for the Light Sweet Crude Oil Futures Contract")
+    codes = [r.asset_code for r in matcher.match_publication(pub, profiles)
+             if r.confidence in ("high", "medium")]
+    assert "WTI" in codes and "CME" not in codes
+    # Общебиржевое изменение сборов — площадке.
+    fees = _venue_pub(ser, "CME/CBOT/NYMEX/COMEX Exchange Transaction Fee Amendments Effective February 1, 2027")
+    assert matcher.keyword_gate(fees, profiles)
+    assert [r.asset_code for r in matcher.match_publication(fees, profiles)
+            if r.confidence in ("high", "medium")] == ["CME"]
+
+
+def test_venue_not_matched_outside_its_feeds_or_without_signals(tmp_db):
+    from app import matcher
+    _, articles, profiles = _cme_setup()
+    # Аналитика из ленты статей CME: признаков изменения нет — до LLM не доходит.
+    commentary = _venue_pub(articles, "Five Things to Watch in Fixed-Income Markets in 2027 - CME Group")
+    assert not matcher.keyword_gate(commentary, profiles)
+    # Та же статья о рыночных данных в чужой ленте (Google News золота) — не площадке.
+    gold_feed = next(s for s in db.get_asset("GOLD")["sources"] if "news.google.com" in s["url"])
+    foreign = _venue_pub(gold_feed, CME_ARTICLE_TITLE)
+    assert "CME" not in [r.asset_code for r in matcher.match_publication(foreign, profiles)]
+    # 8-K самой CME Group Inc. (дивиденд, отчётность) — не изменение условий торгов.
+    sec = {"title": "8-K - CME GROUP INC. (0001156375) (Filer)", "text": "dividend",
+           "sec_filer": "CME GROUP INC.", "sec_cik": "1156375", "form_type": "8-K",
+           "source_type": "SEC", "subscribers": []}
+    assert "CME" not in [r.asset_code for r in matcher.match_publication(sec, profiles)]
+
+
+def test_exchange_policy_change_is_accepted_event_type():
+    from app import formatters, llm, monitor
+    assert "exchange_policy_change" in llm.EVENT_TYPES
+    assert "exchange_policy_change" in llm.PROMPT_HEADER and "VENUE" in llm.PROMPT_HEADER
+    assert formatters.event_type_ru("exchange_policy_change").startswith("Изменение правил биржи")
+    ok, reason = monitor.classification_ok({
+        "is_event": True, "about_asset": True, "event_type": "exchange_policy_change",
+        "confidence": 0.9, "status": "confirmed", "publication_date": None})
+    assert ok, reason
+
+
+def test_venue_policy_changes_dedup_by_effective_date(tmp_db):
+    """Сборы с 01.02 и политика рыночных данных с 12.12 — разные события площадки
+    (обычное окно 14 дн. по типу заглушило бы второе); SER и Clearing Advisory
+    об одном изменении сборов — повтор."""
+    from app import monitor
+    db.upsert_asset("CME", "CME Group", "VENUE")
+
+    def ev(title, effective):
+        return monitor._normalize_event("CME", {
+            "event_type": "exchange_policy_change", "title": title, "summary": title,
+            "effective_date": effective, "confidence": 0.9, "status": "confirmed",
+            "sources": [{"name": "CME", "url": f"https://example.test/{abs(hash(title))}"}]})
+
+    fees = ev("CME/CBOT/NYMEX/COMEX Exchange Transaction Fee Amendments", "2027-02-01")
+    assert not monitor.is_semantic_duplicate(fees)
+    db.save_event(fees)
+    market_data = ev("Update to Our Market Data Online Access Policy", "2026-12-12")
+    assert not monitor.is_semantic_duplicate(market_data)
+    db.save_event(market_data)
+    assert monitor.is_semantic_duplicate(ev("Exchange Fee Amendments (Clearing Advisory)", "2027-02-01"))
+    # Маржа площадки (Gemini относит её к margin_change): изменения на разные даты — разные.
+    for title, effective, dup in [("Performance Bond: Agriculture, Energy", "2026-12-11", False),
+                                  ("Performance Bond: Energy, Metals", "2026-12-18", False),
+                                  ("Performance Bond: Energy, Metals (repeat)", "2026-12-18", True)]:
+        e = monitor._normalize_event("CME", {"event_type": "margin_change", "title": title,
+                                             "effective_date": effective,
+                                             "sources": [{"name": "x", "url": f"https://example.test/{title}"}]})
+        assert monitor.is_semantic_duplicate(e) is dup, title
+        db.save_event(e)
+    # Остальные типы — прежнее правило: тот же тип по активу в окне — повтор.
+    db.upsert_asset("WTI", "CME Crude Oil futures", "ASSET")
+    m1 = monitor._normalize_event("WTI", {"event_type": "margin_change", "title": "a", "effective_date": "2027-01-05",
+                                         "sources": [{"name": "x", "url": "https://example.test/a"}]})
+    db.save_event(m1)
+    m2 = monitor._normalize_event("WTI", {"event_type": "margin_change", "title": "b", "effective_date": "2027-03-01",
+                                         "sources": [{"name": "x", "url": "https://example.test/b"}]})
+    assert monitor.is_semantic_duplicate(m2)

@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app import credit, db, health, html_monitor, matcher, memory, rss_monitor, ru_issuers
+from app import content, credit, db, health, html_monitor, matcher, memory, rss_monitor, ru_issuers
 from app.config import settings
 from app.formatters import classify_severity
 from app.llm import EVENT_TYPES, LLMUsage, classify_publications, get_provider
@@ -46,10 +46,20 @@ def dedup_rule(event: dict) -> tuple[int, str | None]:
     return EVENT_DEDUP_DAYS, None
 
 
+# У биржевой площадки (CME) разные события одного типа часты: изменения сборов, маржи,
+# рыночных данных выходят по нескольку в месяц. Повтор — то же изменение с той же датой
+# вступления в силу (SER и Clearing Advisory об одном), а не любое за 14 дней.
+DEDUP_BY_EFFECTIVE_DATE = {"exchange_policy_change"}
+
+
 def is_semantic_duplicate(event: dict) -> bool:
+    from app.assets_sync import VENUE_PROFILES
     days, agency = dedup_rule(event)
+    by_date = (event.get("event_type") in DEDUP_BY_EFFECTIVE_DATE
+               or event.get("asset_code") in VENUE_PROFILES)
+    effective = (event.get("effective_date") or "")[:10] if by_date else None
     return db.similar_event_exists(event["asset_code"], event["event_type"], days=days,
-                                   rating_agency=agency)
+                                   rating_agency=agency, effective_date=effective)
 
 
 @dataclass
@@ -259,8 +269,12 @@ class Monitor:
         all_assets = db.list_assets()
         asset_names = {a["code"]: a["name"] for a in all_assets}
         asset_types = {a["code"]: a.get("instrument_type") for a in all_assets}
+        # Ленты площадки (CME) дают только заголовок — подтягиваем текст первоисточника.
+        if content.has_targets(filtered):
+            await content.enrich(self.http, filtered)
         items = [{"index": i, "title": p["title"], "published_at": p.get("published_at"),
                   "source": p.get("source"), "url": p["url"], "text": p.get("text", ""),
+                  "text_limit": p.get("text_limit"),
                   "asset": "; ".join(f"{c} — {asset_names.get(c, c)}" for c in p.get("asset_codes", []))}
                  for i, p in enumerate(filtered)]
         classifications, usage, failed = await classify_publications(self.llm, items)

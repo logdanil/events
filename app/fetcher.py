@@ -61,6 +61,9 @@ MAX_RESPONSE_BYTES = 3 * 1024 * 1024
 # JSON-карточка эмитента SEC (data.sec.gov/submissions) у крупных компаний
 # (JPMorgan) весит 4–5 МБ, а обрезанный JSON не разобрать.
 MAX_SEC_JSON_BYTES = 8 * 1024 * 1024
+# Карта сайта CME (sitemap.xml) — ~7 МБ; по ней находится настоящий адрес статьи из
+# Google News (app/content.py). Обрезанная карта молча теряла бы часть адресов.
+MAX_SITEMAP_BYTES = 16 * 1024 * 1024
 # Атом-ленты EDGAR (/cgi-bin/browse-edgar) с ноября 2026 отвечают по 20–30 с —
 # при 25 с все SEC-источники падали по таймауту. Остальным хватает 25 с.
 SEC_CGI_TIMEOUT = 60
@@ -122,10 +125,19 @@ def request_headers(source: dict) -> dict:
             "Accept-Language": "en-US,en;q=0.9"}
 
 
+def _size_limit(url: str) -> int:
+    if "data.sec.gov/" in url:
+        return MAX_SEC_JSON_BYTES
+    if url.split("?", 1)[0].endswith("sitemap.xml"):
+        return MAX_SITEMAP_BYTES
+    return MAX_RESPONSE_BYTES
+
+
 def _fetch_impersonated(url: str) -> bytes:
     """Синхронный запрос с TLS-отпечатком браузера; перебирает несколько браузеров,
     потому что защита у каждого сайта пропускает разные (выполняется в отдельном потоке)."""
     from curl_cffi import requests as curl_requests
+    limit = _size_limit(url)
     from curl_cffi.requests.exceptions import RequestException
 
     last_status = None
@@ -142,11 +154,11 @@ def _fetch_impersonated(url: str) -> bytes:
                 for chunk in response.iter_content():
                     chunks.append(chunk)
                     size += len(chunk)
-                    if size >= MAX_RESPONSE_BYTES:
+                    if size >= limit:
                         break
                 if browser != IMPERSONATE_CHAIN[0]:
                     log.info("Источник %s открылся под %s", url, browser)
-                return b"".join(chunks)[:MAX_RESPONSE_BYTES]
+                return b"".join(chunks)[:limit]
             last_status = response.status_code
             last_error = None
             attempts.append(f"{browser}=HTTP {last_status}")
@@ -199,7 +211,7 @@ async def _read_limited(client: httpx.AsyncClient, source: dict) -> bytes:
     в память целиком."""
     url = source["url"]
     timeout = SEC_CGI_TIMEOUT if "sec.gov/cgi-bin/" in url else DEFAULT_TIMEOUT
-    limit = MAX_SEC_JSON_BYTES if "data.sec.gov/" in url else MAX_RESPONSE_BYTES
+    limit = _size_limit(url)
     if needs_ru_ca(url):
         # Общий клиент проверяет только по certifi; источников МосБиржи единицы,
         # поэтому отдельный клиент на запрос дешевле, чем второй долгоживущий пул.
@@ -219,7 +231,7 @@ async def _stream_limited(client: httpx.AsyncClient, source: dict, url: str,
             size += len(chunk)
             if size >= limit:
                 if limit != MAX_RESPONSE_BYTES:
-                    raise ValueError(f"ответ больше {limit // 1024} КБ — JSON был бы обрезан")
+                    raise ValueError(f"ответ больше {limit // 1024} КБ — документ был бы обрезан")
                 log.info("Источник %s больше %d КБ — читаю только начало",
                          source.get("name"), limit // 1024)
                 break

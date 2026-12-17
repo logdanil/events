@@ -41,6 +41,7 @@ EVENT_TYPE_RU = {
     "index_rebalance": "Ребалансировка индекса",
     "contract_specification_change": "Изменение спецификации контракта",
     "margin_change": "Изменение гарантийного обеспечения",
+    "exchange_policy_change": "Изменение правил биржи (данные, расчётные цены, сборы, регламент)",
     "bankruptcy": "Банкротство",
     "tender_offer": "Тендерное предложение",
     "rights_issue": "Размещение прав",

@@ -54,7 +54,7 @@ _STAGE_ORDER = list(STAGE_RU)
 
 INSTRUMENT_RU = {"SHARE": "Акция", "STOCK": "Акция", "ADR": "АДР", "ETF": "ETF",
                  "FUND": "Фонд", "INDEX": "Индекс", "CRYPTO": "Криптоактив",
-                 "ASSET": "Товар"}
+                 "ASSET": "Товар", "VENUE": "Биржа"}
 SOURCE_TYPE_RU = {"RSS": "RSS", "SEC": "SEC EDGAR", "IR": "Сайт эмитента/фонда",
                   "EXCHANGE": "Биржа", "NEWS": "Google News", "HTML": "HTML-страница",
                   "SEARCH": "Поиск (Tavily)"}

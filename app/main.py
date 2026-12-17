@@ -837,8 +837,12 @@ async def debug_scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await _say(msg, "Этап 5. LLM: передавать нечего (нет high/medium совпадений).\n\n"
                             + stats.summary_ru())
             return
+        from app import content
+        if content.has_targets(mine):   # как в обычном скане: текст первоисточника площадки
+            await content.enrich(monitor.http, mine)
         items = [{"index": i, "title": p["title"], "published_at": p.get("published_at"),
-                  "source": p.get("source"), "url": p["url"], "text": p.get("text", "")}
+                  "source": p.get("source"), "url": p["url"], "text": p.get("text", ""),
+                  "text_limit": p.get("text_limit")}
                  for i, p in enumerate(mine)]
         classifications, usage, failed = await llm.classify_publications(monitor.llm, items)
         stats.llm_calls += usage.calls
@@ -916,6 +920,8 @@ async def post_init(app: Application) -> None:
         assets_sync.sync_from_md(underlyings)
     # Резервные каналы для каждого актива (SEC по CIK, Google News) — не блокируются.
     assets_sync.ensure_backup_sources()
+    # Биржевые площадки (CME): общебиржевые изменения — политика данных, расчётные цены, сборы.
+    assets_sync.ensure_venues()
     await setup_commands(app)
     app.bot_data["scheduled_scan"] = scheduled_scan
     if not settings.admin_telegram_id:

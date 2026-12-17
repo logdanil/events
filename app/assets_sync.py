@@ -124,6 +124,85 @@ _COMMODITY_TERMS = ('(margin OR margins OR "position limit" OR "price limit" OR 
                     'OR launch OR delisting OR suspension)')
 
 
+# Биржевые площадки — псевдоактивы для общебиржевых изменений (matcher.VENUE_TYPE).
+# Пример: CME с 12.12.2026 убрала котировки с задержкой 10 мин и расчётные цены дня
+# для незарегистрированных посетителей, перенесла фиксинги и final settlements за логин,
+# с 01.01.2027 сдвинула Daily Bulletin — статья не называет ни одного товара и не
+# попадала ни в одну RSS-ленту CME, поэтому не сопоставлялась ни с одним активом.
+# Ленты — только с серверов Google (индекс Google News и FeedBurner): обнаружение
+# не зависит от Akamai на cmegroup.com; сам сайт нужен лишь для текста первоисточника
+# (app/content.py, при сбое — только заголовок). Тип EXCHANGE — официальная лента площадки
+# (у NEWS владения нет). Зависимые активы — с биржей «CME» или источником на cmegroup.com.
+_GN_SITE = "https://news.google.com/rss/search?q=site:{site}+when:7d&hl=en-US&gl=US&ceid=US:en"
+VENUE_PROFILES = {
+    "CME": {
+        "title": "CME Group — биржа CME, CBOT, NYMEX, COMEX",
+        "markers": ("cme",),
+        "domain": "cmegroup.com",
+        "sources": [
+            # Статьи (/articles/) — в RSS CME их нет, только в индексе Google.
+            ("CME Group — статьи (индекс Google)", _GN_SITE.format(site="cmegroup.com/articles"), 180),
+            # Политика и лицензирование рыночных данных (DS Notice, Data Fee List).
+            ("CME Group — рыночные данные (индекс Google)",
+             _GN_SITE.format(site="cmegroup.com/market-data"), 240),
+            # Уведомления — официальные ленты FeedBurner (с описанием). Индекс Google
+            # по /notices дублировал их теми же документами под другими адресами.
+            # Special Executive Reports: правила, сборы, листинги, TAM.
+            ("CME Group — Special Executive Reports", "http://feeds.feedburner.com/SerAdvisories", 120),
+            # Clearing advisories: расчётные цены, изменения продуктов и клиринга.
+            ("CME Group — Clearing Advisories", "http://feeds.feedburner.com/ClearingAdvisories", 120),
+        ],
+    },
+}
+
+
+def _venue_dependents(venue: dict, assets: list[dict]) -> list[str]:
+    """Наши активы, торгуемые или рассчитываемые на площадке."""
+    codes = []
+    for a in assets:
+        if a.get("instrument_type") == "VENUE":
+            continue
+        exchange = (a.get("exchange") or "").lower()
+        if any(m in re.findall(r"\w+", exchange) for m in venue["markers"]) or any(
+                venue["domain"] in s["url"] and "news.google.com" not in s["url"]
+                for s in a.get("sources", [])):
+            codes.append(a["code"])
+    return sorted(codes)
+
+
+def ensure_venues() -> dict:
+    """Площадки и их ленты (идемпотентно). Имя содержит зависимые активы: оно уходит
+    в Gemini и в отчёты. Отключённую вручную площадку не включает обратно."""
+    report = {"venues_added": [], "sources_added": 0}
+    assets = db.list_assets()
+    by_code = {a["code"]: a for a in assets}
+    for code, venue in VENUE_PROFILES.items():
+        deps = _venue_dependents(venue, assets)
+        name = venue["title"] + (f" (расчётные цены для: {', '.join(deps)})" if deps else "")
+        current = by_code.get(code)
+        if current is None:
+            db.upsert_asset(code, name, "VENUE")
+            report["venues_added"].append(code)
+            current = {"sources": []}
+        elif current.get("name") != name:
+            with db.connect() as conn:
+                conn.execute("UPDATE assets SET name=?, updated_at=CURRENT_TIMESTAMP WHERE code=?",
+                             (name, code))
+        known = {s["url"] for s in current.get("sources", [])}
+        for title, url, interval in venue["sources"]:
+            if url not in known:
+                db.add_source(code, url, kind="official", source_type="EXCHANGE",
+                              refresh_interval=interval)
+                # Имя по URL у всех лент Google News одинаковое («news.google.com»).
+                with db.connect() as conn:
+                    conn.execute("UPDATE source_defs SET name=? WHERE url=?", (title, url))
+                report["sources_added"] += 1
+    if report["venues_added"] or report["sources_added"]:
+        log.info("Площадки: добавлено %s, лент +%d",
+                 ", ".join(report["venues_added"]) or "—", report["sources_added"])
+    return report
+
+
 def infer_instrument_type(name: str) -> str:
     lower = name.lower()
     if "депозитарные расписки" in lower:
@@ -293,6 +372,8 @@ def ensure_backup_sources() -> dict:
     Google News лента актива обновляется на месте, а не дублируется."""
     report = {"sec_added": 0, "news_added": 0, "news_updated": 0}
     for asset in db.list_assets():
+        if asset.get("instrument_type") == "VENUE":
+            continue  # у площадки свои официальные ленты, новостной поиск по имени — шум
         existing = {s["url"] for s in asset.get("sources", [])}
         if asset.get("cik"):
             url = _SEC_BY_CIK.format(cik=str(asset["cik"]).zfill(10))
